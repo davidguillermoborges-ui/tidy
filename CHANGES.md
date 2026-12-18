@@ -1,5 +1,30 @@
 # Tidy changes
 
+## 2.0.0 (2026-12-18)
+First part of the Tidy 2.0 plan: **the rulebook**.
+- **`tidy-rules.yaml` replaces the notes list.** One file per person with sections:
+  - `drives`: what each drive is for
+  - `owners`: who the work is for, each with clients
+  - `projects`: owner, client, type, status, light and heavy folders, keywords
+  - `routes`: match → folder. A match can use extension, name, glob, regex, keywords, source folder, size, dates, file kind or "looks like"
+  - `templates`
+  - `guidance`: plain-language lines
+- **Your notes move in.** Tidy 1.x notes become guidance lines on first start (`source: imported`). The old notes file is kept, renamed, as a backup.
+- **Rules ride along.** `list_folder`, `scan_folder`, `move` and `tidy_info` now return a short `rules_digest` (drive roles, owners, projects, guidance; under 1,500 characters), so the assistant follows the rules without having to remember to ask. It includes `stale_rules` when a rule points at a missing folder.
+- **New tools:**
+  - `rules`: the whole rulebook or one section.
+  - `propose_rule`: add, change or retire a route, guidance line, keyword, drive, owner, client, project or template. Without `confirmed` it changes nothing and returns a preview; it only saves with `confirmed=true`, after the person says yes. Bad routes (unknown match fields, broken regex, no folder) are refused.
+  - `check_rules`: stale rules (folders that no longer exist), with `moved_to` when a Tidy job moved that folder. Also lists routes needing review, routes unused for 180 days, and sync-app "conflicted copy" files.
+  - `rules_location`: keep the rulebook in a synced folder (Dropbox and similar). If that folder already has one (another computer moved first), Tidy uses it.
+- **Safe saving.**
+  - A timestamped copy goes to `history/` before every change.
+  - Tidy re-reads the file just before saving and refuses if it changed since it was read (another computer, Dropbox or a hand edit), so nothing gets overwritten.
+  - Hand edits keep their comments and order.
+- **Settings in the Tidy window:** a "My rulebook" section shows the counts and where it's kept, with **Open rulebook** and **Keep it in…** (choose a synced folder).
+- `notes`, `save_note` and `forget_note` still work for one version. They read and write the rulebook's guidance lines.
+- The Tidy window and the server now merge their settings instead of overwriting each other's.
+- Every 1.x safety rule is unchanged: the Recycle Bin with the Yes/No box, never overwriting, undo for every job, protected locations.
+
 ## 1.4.2 (2026-11-14)
 - Fix: moving a folder to another drive (C: to D:) when Windows blocks part of it, for example a read-only or synced (Google Drive) folder. Before, the copy finished, then removing the original failed halfway, and nothing was logged, so undo couldn't help. Now Tidy moves such folders one file at a time, clears the read-only flag when Windows blocks a file or folder, logs every file (undo puts each one back, folders included) and lists anything it really couldn't move.
 - Single files blocked by a read-only flag are moved too, after clearing the flag.

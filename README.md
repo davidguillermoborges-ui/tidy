@@ -35,12 +35,25 @@ The Tidy window (Windows: Start menu > Tidy; Mac: Applications > Tidy) shows whe
 **History & undo**. On Windows it stays in the tray by the clock when you close it; on a Mac it keeps running
 in the Dock.
 
-## Tidy learns how you work
+## Your rulebook
 
-Tell Claude things like "Lipbalm is the project with the pink hoodie images" or "never touch my camera card folders".
-Claude asks **"Save this to your Tidy notes?"** and saves it only if you say yes. Before every plan Claude reads your
-notes and follows them. Your notes stay on your computer, so everyone's Tidy learns them separately.
-Open them from **⚙ Settings > Open my notes** to read, edit or delete them.
+Tidy keeps one rulebook per person, `tidy-rules.yaml`: what each drive is for, who your work is for (owners and
+clients), your projects with their folders and keywords, routes like "installers go to E:\Library\Installers",
+and plain-language guidance. The assistant gets a short summary of it with every folder listing and move, so it
+files things the same way every time.
+
+- Tell the assistant how you work ("installers go to E:\Library\Installers", "Lipbalm is the pink hoodie
+  project"). It asks **"Add to your Tidy rulebook?"** and only saves after you say yes.
+- Tidy checks the rules: if one points at a folder that no longer exists, the assistant tells you and suggests the
+  new place when Tidy moved it.
+- Before every change a copy of the old rulebook goes to the `history` folder next to it.
+- **⚙ Settings > Keep it in…** moves the rulebook into a synced folder (Dropbox, OneDrive, iCloud Drive) so it's
+  backed up and shared between your computers. If two computers change it at the same moment, Tidy refuses to
+  overwrite the other one's change and reports any "conflicted copy" the sync app made.
+- **⚙ Settings > Open rulebook** opens it in a text editor. Your own comments in it are kept.
+- Notes from Tidy 1.x move into the rulebook automatically as guidance lines.
+
+Your rulebook stays on your computer (or your own synced folder). Nothing is shared with other Tidy users.
 
 ## Updates
 
@@ -75,6 +88,7 @@ Windows: Settings > Apps > Tidy > Uninstall. This also removes Tidy from Claude'
 | Path | What |
 | --- | --- |
 | `src/tidy_server.py` | The MCP server Claude runs (built as `tidy-server.exe`) |
+| `src/tidy_rules.py` | The rulebook (`tidy-rules.yaml`): load/save with history and conflict checks, migration, stale-rule check, digest |
 | `src/tidy_app.py` | The Tidy window with "Connect to Claude" (built as `Tidy.exe`; `--connect` / `--disconnect` work without the window) |
 | `installer/tidy.iss` | Inno Setup script for `TidySetup-<version>.exe` |
 | `tidy.json` | Version number (bump it for every release) |

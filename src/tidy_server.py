@@ -30,7 +30,11 @@ import threading
 import time
 import uuid
 from collections import Counter, defaultdict
+from functools import wraps
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tidy_rules as TR  # noqa: E402
 
 try:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
@@ -50,9 +54,12 @@ VERSION = _version()
 MAC = sys.platform == "darwin"
 TRASH = "Trash" if MAC else "Recycle Bin"
 INSTRUCTIONS = """Tidy organizes folders on the user's computer (Windows or Mac). Workflow when they say 'tidy <folder>':
-0) Call notes first. They are this person's own rules and project knowledge (what their projects are called,
-   where kinds of files go, naming styles, folders never to touch). Follow them in every plan and decision,
-   and say when a note decided something ("your notes say client work goes in 01 Projects").
+0) Follow this person's rulebook. A short rules_digest comes back with list_folder, scan_folder, move and
+   tidy_info; call rules for the whole rulebook (drives and what they are for, owners and clients, projects with
+   their folders and keywords, routes like '*.exe -> Installers', templates, guidance lines). Follow it in every
+   plan and say when a rule decided something ("your rulebook sends installers to E:\\Library\\Installers").
+   If a result says stale_rules, call check_rules and tell the person which rule points at a missing folder
+   (offer moved_to when Tidy knows where it went) before filing anything with it.
 1) scan_folder (and list_folder / find_duplicates where useful).
 2) Reply in chat with a SIMPLE plan: the new folder layout, what moves where, renames (with an
    example or two), anything to delete (suggest only), and anything you can't place - ask about those.
@@ -65,10 +72,12 @@ the sheet JPGs (stage them) instead of the originals; clear_photo_sheets afterwa
 them across pictures and name them from folder/file names or what the user says, never by recognizing a real person.
 Never rename files inside software projects/code or camera-card folders unless asked.
 Deletes: only via recycle, only for items the user agreed to in chat.
-Learning: when the user teaches you something that will matter again (a project name and what belongs to it,
-where a kind of file goes, a naming style, a folder to leave alone, something to always delete), ask in one short
-line: "Save this to your Tidy notes? <the note>". Call save_note ONLY after they say yes. Never save on your own,
-never save guesses, and never save anything about identifying real people. Use forget_note when they ask."""
+Learning: when the user teaches you something that will matter again (a project and what belongs to it, where a
+kind of file goes, a naming style, a folder to leave alone), turn it into a rule and ask in one short line:
+"Add to your Tidy rulebook? <the rule in plain words>". propose_rule without confirmed shows exactly what would
+change; call it with confirmed=true ONLY after they say yes. Prefer a route (match -> folder) or project keywords
+over a guidance line when the rule can be matched. Never save on your own, never save guesses, and never save
+anything about identifying real people. Retire rules (action 'retire') when they ask."""
 try:
     mcp = _Server("tidy", instructions=INSTRUCTIONS)
 except TypeError:
@@ -190,6 +199,21 @@ def _run(label: str, fn, *args, **kwargs):
         return {"error": rec["error"]}
     return {"task_id": tid, "status": "running", "progress": rec["progress"],
             "note": "Still working. Call task_status with this task_id to get the result."}
+
+
+def _with_digest(fn):
+    """Add the person's rules_digest to a tool's result so any assistant files by their rules."""
+    @wraps(fn)
+    def inner(*a, **k):
+        res = fn(*a, **k)
+        if isinstance(res, dict) and "task_id" not in res:
+            try:
+                stale = len(TR.check()["stale"])
+            except Exception:
+                stale = None
+            res["rules_digest"] = TR.digest(stale)
+        return res
+    return inner
 
 
 @mcp.tool()
@@ -380,6 +404,7 @@ def _do_moves(rec, items, job_name):
 
 
 @mcp.tool()
+@_with_digest
 def move(items: list[dict], job_name: str = "move") -> dict:
     """Move and/or rename files and folders (renaming = moving to a new name in the same folder).
     items: [{"from": "C:\\full\\old\\path", "to": "C:\\full\\new\\path"}, ...]
@@ -496,6 +521,7 @@ def drives() -> list[dict]:
 
 
 @mcp.tool()
+@_with_digest
 def list_folder(path: str, recursive: bool = False, pattern: str = "*",
                 offset: int = 0, limit: int = 500) -> dict:
     """List a folder's contents (name, type, size, modified). Paged with offset/limit.
@@ -616,6 +642,7 @@ def _do_scan(rec, path, show_files):
 
 
 @mcp.tool()
+@_with_digest
 def scan_folder(path: str) -> dict:
     """Summary of a folder of any size: totals, each subfolder's file count/size/main file types/
     last change, loose files, file types, 25 biggest files, empty folders and samples of messy names
@@ -1010,74 +1037,139 @@ def clear_photo_sheets(folder: str) -> dict:
     return {"status": "cleared", "folder": str(out)}
 
 
-# ----------------------------------------------------------------- notes (Tidy learns each person)
-NOTES_FILE = DATA / "tidy_notes.md"
-_NOTES_HEAD = ("# My Tidy notes\n\n"
-               "What Claude has learned about how you organize your files. Claude reads these before every plan.\n"
-               "One note per line starting with \"- \". You can edit or delete lines here.\n\n")
-
-
-def _read_notes() -> list[str]:
-    if not NOTES_FILE.exists():
-        return []
-    return [ln[2:].strip() for ln in NOTES_FILE.read_text(encoding="utf-8-sig").splitlines()
-            if ln.startswith("- ") and ln[2:].strip()]
-
-
-def _write_notes(notes: list[str]):
-    NOTES_FILE.write_text(_NOTES_HEAD + "".join(f"- {n}\n" for n in notes), encoding="utf-8")
+# ----------------------------------------------------------------- rulebook (Tidy 2.0)
+def _rule_err(e):
+    if isinstance(e, TR.Conflict):
+        return {"error": str(e), "conflict": True}
+    return {"error": str(e)}
 
 
 @mcp.tool()
+def rules(section: str = "") -> dict:
+    """This person's whole Tidy rulebook (YAML), or one section: drives, owners, projects, routes, templates,
+    guidance. Owners hold clients; projects have owner, client, type, status, light/heavy folders, keywords;
+    routes are {id, match: {ext/name/glob/regex/keywords/from/size_min_mb/size_max_mb/after/before/kind/
+    looks_like}, to}. Follow it whenever you plan or file anything."""
+    try:
+        data, version = TR.load()
+        if section and section not in TR.SECTIONS:
+            return {"error": f"section must be one of {TR.SECTIONS}"}
+        return {"file": str(TR.rules_path()), "version": version, "text": TR.as_text(section or None)}
+    except Exception as e:  # noqa
+        return _rule_err(e)
+
+
+@mcp.tool()
+def propose_rule(kind: str, action: str = "add", item: dict | None = None, target: str = "",
+                 source: str = "told", job_id: str = "", confirmed: bool = False) -> dict:
+    """Add, change or retire something in the rulebook. kind: route | guidance | keyword | drive | owner |
+    client | project | template. action: add | change | retire. target: what to change or retire (route id
+    like 'r3', guidance number or words, project/owner/client name, drive root, template type).
+    item examples:
+      route:    {"match": {"ext": ["exe", "msi"]}, "to": "E:\\Library\\Installers", "note": "..."}
+      guidance: {"text": "Never mix References and Renders"}
+      keyword:  {"project": "Shadows", "keywords": ["golden hour"]}
+      owner:    {"name": "HMNS", "light": "D:\\...\\HMNS"}      client: {"owner": "Escena Media", "name": "Rose",
+      "aliases": ["Roselyn"]}
+      project:  {"name": "Shadows", "owner": "Escena Media", "type": "film", "light": "{owner}\\Shadows",
+                 "heavy": "E:\\Footage\\Shadows", "keywords": ["sombras"]}
+      drive:    {"root": "E:\\", "role": "heavy", "note": "big local files"}
+    Without confirmed it changes NOTHING and returns a preview to show the person. Call again with
+    confirmed=true only after they said yes. source: told (person said it) | learned (from a job) | imported."""
+    try:
+        data, version = TR.load()
+        desc = TR.apply_change(data, kind, action, item or {}, target, source, job_id or None)
+        if not confirmed:
+            return {"preview": desc, "saved": False,
+                    "next": "Show this to the person in one line. If they say yes, call propose_rule again "
+                            "with the same arguments and confirmed=true."}
+        if desc.startswith("already") or desc == "keywords already there":
+            return {"status": desc, "saved": False}
+        new_version = TR.save(data, version, desc)
+        _log(f"rulebook: {desc}")
+        return {"status": "saved", "change": desc, "version": new_version, "file": str(TR.rules_path())}
+    except Exception as e:  # noqa
+        return _rule_err(e)
+
+
+@mcp.tool()
+def check_rules() -> dict:
+    """Problems in the rulebook: stale rules (a folder that doesn't exist; moved_to says where a Tidy job moved
+    it), routes needing review, routes unused for 180 days, and Dropbox 'conflicted copy' files of the rulebook.
+    Tell the person and offer fixes with propose_rule; never fix without their yes."""
+    try:
+        return TR.check(JOBS)
+    except Exception as e:  # noqa
+        return _rule_err(e)
+
+
+@mcp.tool()
+def rules_location(folder: str = "", confirmed: bool = False) -> dict:
+    """Where the rulebook lives. With folder (e.g. a Dropbox folder) and confirmed=true, Tidy keeps the rulebook
+    there from now on so it's backed up and shared between this person's computers; if that folder already
+    has a rulebook (another PC moved first) Tidy uses it. Ask the person first; without confirmed nothing
+    changes."""
+    if not folder:
+        return {"file": str(TR.rules_path()), "history": str(TR.history_dir())}
+    if not confirmed:
+        target = Path(os.path.expanduser(folder))
+        has = (target / TR.RULES_NAME).exists() or target.name.lower() == TR.RULES_NAME
+        return {"preview": (f"Use the rulebook already in {folder}" if has else
+                            f"Copy the rulebook and its history to {folder} and use it from there"),
+                "saved": False, "next": "Ask the person; call again with confirmed=true after yes."}
+    try:
+        res = TR.move_rulebook(folder)
+        _log(f"rulebook location: {res}")
+        return res
+    except Exception as e:  # noqa
+        return _rule_err(e)
+
+
+# Tidy 1.x note tools, kept for one version: they now read and write the rulebook's guidance lines.
+@mcp.tool()
 def notes() -> dict:
-    """This person's Tidy notes: their own rules and project knowledge, saved only on this computer.
-    Read them before every plan and follow them."""
-    ns = _read_notes()
-    return {"notes": [{"number": i + 1, "note": n} for i, n in enumerate(ns)], "count": len(ns),
-            "file": str(NOTES_FILE),
-            "how": "Follow these. To add one, ask the user 'Save this to your Tidy notes?' and call save_note only after yes."}
+    """(Old name, use rules.) This person's guidance lines from the rulebook."""
+    try:
+        data, _ = TR.load()
+        g = [x.get("text") if isinstance(x, dict) else str(x) for x in data.get("guidance") or []]
+        return {"notes": [{"number": i + 1, "note": n} for i, n in enumerate(g)], "count": len(g),
+                "file": str(TR.rules_path()), "how": "Tidy 2.0 keeps a full rulebook: call rules."}
+    except Exception as e:  # noqa
+        return _rule_err(e)
 
 
 @mcp.tool()
 def save_note(note: str) -> dict:
-    """Save one note to this person's Tidy notes. ONLY call after the user said yes to saving this exact note.
-    Keep it short and specific, e.g. 'Lipbalm = images of the pink hoodie / bunny mask girl -> 01 Projects/Lipbalm'."""
-    note = " ".join(note.split())
-    if not note:
-        return {"error": "Empty note."}
-    ns = _read_notes()
-    if note.lower() in (n.lower() for n in ns):
-        return {"status": "already saved", "count": len(ns)}
-    ns.append(note)
-    _write_notes(ns)
-    _log(f"note saved: {note}")
-    return {"status": "saved", "number": len(ns), "count": len(ns)}
+    """(Old name, use propose_rule.) Add one guidance line to the rulebook. ONLY after the person said yes."""
+    try:
+        data, version = TR.load()
+        desc = TR.apply_change(data, "guidance", "add", {"text": note})
+        if desc.startswith("already"):
+            return {"status": "already saved"}
+        TR.save(data, version, desc)
+        return {"status": "saved", "count": len(data["guidance"])}
+    except Exception as e:  # noqa
+        return _rule_err(e)
 
 
 @mcp.tool()
 def forget_note(number: int = 0, text: str = "") -> dict:
-    """Remove a note by its number (from notes) or by text it contains. Only when the user asks."""
-    ns = _read_notes()
-    if number:
-        if not 1 <= number <= len(ns):
-            return {"error": f"There is no note {number}.", "count": len(ns)}
-        gone = [ns.pop(number - 1)]
-    else:
-        t = text.lower().strip()
-        gone = [n for n in ns if t and t in n.lower()]
-        if len(gone) != 1:
-            return {"error": "Say which note (number), these match:" if gone else "No note matches.",
-                    "matches": gone}
-        ns.remove(gone[0])
-    _write_notes(ns)
-    return {"status": "forgotten", "removed": gone[0], "count": len(ns)}
+    """(Old name, use propose_rule with action retire.) Remove a guidance line by number or words."""
+    try:
+        data, version = TR.load()
+        desc = TR.apply_change(data, "guidance", "retire", {}, str(number) if number else text)
+        TR.save(data, version, desc)
+        return {"status": "forgotten", "removed": desc, "count": len(data["guidance"])}
+    except Exception as e:  # noqa
+        return _rule_err(e)
 
 
 @mcp.tool()
+@_with_digest
 def tidy_info() -> dict:
-    """Tidy version, where logs live, which locations are protected, and how many notes there are."""
+    """Tidy version, where logs live, which locations are protected, and where the rulebook is."""
     return {"version": VERSION, "jobs_folder": str(JOBS), "protected": _PROTECTED,
-            "notes": len(_read_notes()), "notes_file": str(NOTES_FILE), "python": sys.version.split()[0]}
+            "rulebook": str(TR.rules_path()), "python": sys.version.split()[0]}
 
 
 if __name__ == "__main__":

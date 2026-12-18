@@ -17,5 +17,5 @@ tools = json.loads(p.stdout.readline())
 p.kill()
 names = [t["name"] for t in tools["result"]["tools"]]
 print(init["result"]["serverInfo"], len(names), "tools:", ", ".join(names))
-if len(names) < 15 or "scan_folder" not in names:
+if len(names) < 15 or not {"scan_folder", "rules", "propose_rule", "check_rules", "rules_location"} <= set(names):
     sys.exit("tool list incomplete")
