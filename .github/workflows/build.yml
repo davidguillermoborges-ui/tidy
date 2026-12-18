@@ -38,6 +38,10 @@ jobs:
         run: python -m pip install -r requirements-build.txt
       - name: Tests
         run: python -m unittest discover -s tests -v
+      - name: Undefined-name check
+        run: |
+          python -m pip install pyflakes
+          python -m pyflakes src
       - name: Build
         run: pyinstaller --noconfirm tidy.spec
       - name: Check the EXE
@@ -50,8 +54,9 @@ jobs:
       - name: Check the window, Settings and the Tidy delete box
         shell: pwsh
         run: |
-          $p = Start-Process dist\Tidy\Tidy.exe -ArgumentList '--selftest' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "window/settings selftest failed ($($p.ExitCode))" }
+          $p = Start-Process dist\Tidy\Tidy.exe -ArgumentList '--selftest' -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; Get-Content "$env:LOCALAPPDATA\Tidy\selftest_error.txt" -ErrorAction SilentlyContinue; throw "window/settings selftest hung" }
+          if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA\Tidy\selftest_error.txt" -ErrorAction SilentlyContinue; throw "window/settings selftest failed ($($p.ExitCode))" }
           '{"trash":"Recycle Bin","reason":"test","total":"2 KB","items":[["a.jpg","1 KB","x"],["b.jpg","1 KB","y"]]}' | Out-File -Encoding utf8 req.json
           $env:TIDY_TEST_ANSWER = "yes"
           $p = Start-Process dist\Tidy\Tidy.exe -ArgumentList '--confirm', "$PWD\req.json" -Wait -PassThru
@@ -139,7 +144,7 @@ jobs:
           python3 -c "import json,sys; c=json.load(open(sys.argv[1]))['mcpServers']['tidy']['command']; assert c=='/Applications/Tidy.app/Contents/MacOS/tidy-server', c; print('connected:', c)" "$CFG"
           "$M/Tidy" --disconnect
           python3 -c "import json,sys; assert 'tidy' not in json.load(open(sys.argv[1]))['mcpServers']" "$CFG"
-          "$M/Tidy" --selftest
+          "$M/Tidy" --selftest || { cat "$HOME/Library/Application Support/Tidy/selftest_error.txt"; exit 1; }
           printf '{"trash":"Trash","reason":"test","total":"2 KB","items":[["a.jpg","1 KB","x"],["b.jpg","1 KB","y"]]}' > req.json
           set +e
           TIDY_TEST_ANSWER=yes "$M/Tidy" --confirm "$PWD/req.json"; Y=$?

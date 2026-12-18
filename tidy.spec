@@ -14,8 +14,8 @@ ICON = "assets/tidy.icns" if MAC else "assets/tidy.ico"
 datas = [("tidy.json", "."), ("assets/tidy.ico", "assets"), ("assets/tidy_128.png", "assets"), ("assets/tidy.png", "assets")]
 
 server = Analysis(["src/tidy_server.py"], datas=datas,
-                  hiddenimports=collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["send2trash", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont", "PIL.ImageOps"], excludes=["tkinter"])
-app = Analysis(["src/tidy_app.py"], datas=datas, hiddenimports=["PIL.ImageTk"] + ([] if MAC else ["pystray._win32"]),
+                  hiddenimports=collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["send2trash", "PIL.Image", "PIL.ImageDraw", "PIL.ImageFont", "PIL.ImageOps", "tidy_rules"], excludes=["tkinter"])
+app = Analysis(["src/tidy_app.py"], datas=datas, hiddenimports=["PIL.ImageTk", "tidy_rules"] + ([] if MAC else ["pystray._win32"]),
                excludes=["mcp", "pydantic", "starlette", "uvicorn", "anyio"] + (["pystray"] if MAC else []))
 
 server_pyz = PYZ(server.pure)

@@ -16,7 +16,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 import threading
 import tkinter as tk
 import urllib.request
@@ -213,12 +212,16 @@ def download(url, dest, progress=None):
     return dest
 
 
-# ---------------------------------------------------------------- settings + notes files
+# ---------------------------------------------------------------- settings + rulebook
+if not FROZEN:
+    sys.path.insert(0, str(HERE))
+try:
+    import tidy_rules as TR  # noqa: E402  (shared with tidy-server)
+    TR_ERROR = None
+except Exception as _e:  # noqa - keep the window working (updates, connect) even if the rulebook part can't load
+    TR, TR_ERROR = None, f"{type(_e).__name__}: {_e}"
+
 SETTINGS_FILE = DATA / "settings.json"
-NOTES_FILE = DATA / "tidy_notes.md"   # written by tidy-server's save_note; same header there
-NOTES_HEAD = ("# My Tidy notes\n\n"
-              "What Claude has learned about how you organize your files. Claude reads these before every plan.\n"
-              "One note per line starting with \"- \". You can edit or delete lines here.\n\n")
 
 
 def load_settings():
@@ -230,24 +233,40 @@ def load_settings():
     return s
 
 
-def save_settings(s):
-    DATA.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps(s, indent=1), encoding="utf-8")
-
-
-def notes_count():
+def save_settings(changes):
+    """Merge into settings.json so the window and tidy-server never overwrite each other's keys."""
+    s = {}
     try:
-        return sum(1 for ln in NOTES_FILE.read_text(encoding="utf-8-sig").splitlines()
-                   if ln.startswith("- ") and ln[2:].strip())
-    except OSError:
-        return 0
-
-
-def open_notes():
+        s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    s.update(changes)
     DATA.mkdir(parents=True, exist_ok=True)
-    if not NOTES_FILE.exists():
-        NOTES_FILE.write_text(NOTES_HEAD, encoding="utf-8")
-    subprocess.Popen(["open", "-t", str(NOTES_FILE)] if MAC else ["notepad.exe", str(NOTES_FILE)])
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def rulebook_summary():
+    if TR is None:
+        return f"The rulebook part of Tidy couldn't start: {TR_ERROR}"
+    try:
+        data, _ = TR.load()
+    except Exception as e:  # noqa
+        return f"The rulebook can't be read: {e}"
+    n = {k: len(data.get(k) or []) for k in ("projects", "routes", "guidance")}
+    parts = [f"{n['projects']} project{'s' if n['projects'] != 1 else ''}",
+             f"{n['routes']} route{'s' if n['routes'] != 1 else ''}",
+             f"{n['guidance']} guidance line{'s' if n['guidance'] != 1 else ''}"]
+    return ", ".join(parts) + f".\nKept in {TR.rules_dir()}"
+
+
+def open_rulebook():
+    if TR is None:
+        return
+    TR.load()
+    p = str(TR.rules_path())
+    subprocess.Popen(["open", "-t", p] if MAC else ["notepad.exe", p])
 
 
 def version():
@@ -504,14 +523,14 @@ class App:
 
 
 class SettingsWindow:
-    """Small settings window: updates (check / update now / check every day) and My notes."""
+    """Small settings window: updates (check / update now / check every day) and the rulebook."""
 
     def __init__(self, app):
         self.app = app
         w = self.win = tk.Toplevel(app.root, bg=BG)
         w.title("Tidy settings")
         w.resizable(False, False)
-        w.geometry("360x380")
+        w.geometry("360x430")
         w.transient(app.root)
         try:
             w.iconbitmap(str(ASSETS / "tidy.ico"))
@@ -536,10 +555,13 @@ class SettingsWindow:
                        font=F(9), bg=BG, fg=INK, activebackground=BG, selectcolor=BG, anchor="w",
                        highlightthickness=0, bd=0).pack(fill="x", pady=(10, 0))
 
-        self.section(body, "My notes")
+        self.section(body, "My rulebook")
         self.notes_text = tk.Label(body, font=F(9), bg=BG, fg=MUTED, wraplength=300, justify="left", anchor="w")
         self.notes_text.pack(fill="x")
-        RoundButton(body, "Open my notes", open_notes, width=150, height=38).pack(anchor="w", pady=(10, 0))
+        rb = tk.Frame(body, bg=BG)
+        rb.pack(fill="x", pady=(10, 0))
+        RoundButton(rb, "Open rulebook", open_rulebook, width=140, height=38).pack(side="left")
+        RoundButton(rb, "Keep it in…", self.pick_rules_folder, width=130, height=38).pack(side="right")
 
         self.busy = False
         self.show_state()
@@ -556,9 +578,7 @@ class SettingsWindow:
         tk.Label(parent, text=title, font=F(10, "bold"), bg=BG, fg=INK).pack(anchor="w", pady=(0, 4))
 
     def show_state(self, text=None):
-        n = notes_count()
-        self.notes_text.config(text=(f"{n} note{'s' if n != 1 else ''}. " if n else "No notes yet. ")
-                               + "Claude reads them before every plan, and asks before saving a new one.")
+        self.notes_text.config(text=rulebook_summary())
         a = self.app
         if a.update_to:
             self.update_btn.pack(side="right")
@@ -580,7 +600,24 @@ class SettingsWindow:
 
     def save_auto(self):
         self.app.settings["auto_update_check"] = bool(self.auto.get())
-        save_settings(self.app.settings)
+        save_settings({"auto_update_check": self.app.settings["auto_update_check"]})
+
+    def pick_rules_folder(self):
+        """Keep the rulebook in another folder, e.g. Dropbox, so it's backed up and shared between computers."""
+        from tkinter import filedialog, messagebox
+        if TR is None:
+            messagebox.showerror("Tidy", rulebook_summary(), parent=self.win)
+            return
+        folder = filedialog.askdirectory(parent=self.win, title="Keep the Tidy rulebook in this folder",
+                                         initialdir=str(TR.rules_dir()))
+        if not folder:
+            return
+        try:
+            res = TR.move_rulebook(folder)
+            messagebox.showinfo("Tidy", f"{res['status'].capitalize()}.\n{res['file']}", parent=self.win)
+        except Exception as e:  # noqa
+            messagebox.showerror("Tidy", f"Couldn't use that folder: {e}", parent=self.win)
+        self.show_state()
 
     def update_now(self):
         a = self.app
@@ -723,16 +760,31 @@ def confirm(req_path):
 
 
 def selftest():
-    """Build machine check: open the window and Settings, then close. Any error -> exit code 1."""
-    root = tk.Tk()
-    app = App(root)
-    app.open_settings()
-    root.update()
-    assert app.settings_win.alive()
-    root.after(3000, app.quit)
-    root.mainloop()
-    print("selftest OK")
-    return 0
+    """Build machine check: open the window and Settings, then close. Any error -> exit code 1 and the error in
+    selftest_error.txt (a windowed EXE can't print, and an error box would wait forever on a build machine)."""
+    err = DATA / "selftest_error.txt"
+    try:
+        err.unlink()
+    except OSError:
+        pass
+    try:
+        if TR is None:
+            raise RuntimeError(f"tidy_rules didn't load: {TR_ERROR}")
+        TR.load()
+        root = tk.Tk()
+        app = App(root)
+        app.open_settings()
+        root.update()
+        assert app.settings_win.alive()
+        root.after(3000, app.quit)
+        root.mainloop()
+        print("selftest OK")
+        return 0
+    except BaseException:
+        import traceback
+        DATA.mkdir(parents=True, exist_ok=True)
+        err.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
 
 
 def main():
