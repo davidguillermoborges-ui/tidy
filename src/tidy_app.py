@@ -216,25 +216,41 @@ def download(url, dest, progress=None):
 # ---------------------------------------------------------------- settings + rulebook
 if not FROZEN:
     sys.path.insert(0, str(HERE))
-import tidy_rules as TR  # noqa: E402  (shared with tidy-server)
+try:
+    import tidy_rules as TR  # noqa: E402  (shared with tidy-server)
+    TR_ERROR = None
+except Exception as _e:  # noqa - keep the window working (updates, connect) even if the rulebook part can't load
+    TR, TR_ERROR = None, f"{type(_e).__name__}: {_e}"
 
-SETTINGS_FILE = TR.SETTINGS_FILE
+SETTINGS_FILE = DATA / "settings.json"
 
 
 def load_settings():
     s = {"auto_update_check": True}
-    s.update(TR.load_settings())
+    try:
+        s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        pass
     return s
 
 
 def save_settings(changes):
     """Merge into settings.json so the window and tidy-server never overwrite each other's keys."""
-    s = TR.load_settings()
+    s = {}
+    try:
+        s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
     s.update(changes)
-    TR.save_settings(s)
+    DATA.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    os.replace(tmp, SETTINGS_FILE)
 
 
 def rulebook_summary():
+    if TR is None:
+        return f"The rulebook part of Tidy couldn't start: {TR_ERROR}"
     try:
         data, _ = TR.load()
     except Exception as e:  # noqa
@@ -247,6 +263,8 @@ def rulebook_summary():
 
 
 def open_rulebook():
+    if TR is None:
+        return
     TR.load()
     p = str(TR.rules_path())
     subprocess.Popen(["open", "-t", p] if MAC else ["notepad.exe", p])
@@ -335,6 +353,9 @@ class SettingsWindow:
     def pick_rules_folder(self):
         """Keep the rulebook in another folder, e.g. Dropbox, so it's backed up and shared between computers."""
         from tkinter import filedialog, messagebox
+        if TR is None:
+            messagebox.showerror("Tidy", rulebook_summary(), parent=self.win)
+            return
         folder = filedialog.askdirectory(parent=self.win, title="Keep the Tidy rulebook in this folder",
                                          initialdir=str(TR.rules_dir()))
         if not folder:
@@ -487,16 +508,31 @@ def confirm(req_path):
 
 
 def selftest():
-    """Build machine check: open the window and Settings, then close. Any error -> exit code 1."""
-    root = tk.Tk()
-    app = App(root)
-    app.open_settings()
-    root.update()
-    assert app.settings_win.alive()
-    root.after(3000, app.quit)
-    root.mainloop()
-    print("selftest OK")
-    return 0
+    """Build machine check: open the window and Settings, then close. Any error -> exit code 1 and the error in
+    selftest_error.txt (a windowed EXE can't print, and an error box would wait forever on a build machine)."""
+    err = DATA / "selftest_error.txt"
+    try:
+        err.unlink()
+    except OSError:
+        pass
+    try:
+        if TR is None:
+            raise RuntimeError(f"tidy_rules didn't load: {TR_ERROR}")
+        TR.load()
+        root = tk.Tk()
+        app = App(root)
+        app.open_settings()
+        root.update()
+        assert app.settings_win.alive()
+        root.after(3000, app.quit)
+        root.mainloop()
+        print("selftest OK")
+        return 0
+    except BaseException:
+        import traceback
+        DATA.mkdir(parents=True, exist_ok=True)
+        err.write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
 
 
 def main():
